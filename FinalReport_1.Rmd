@@ -1,0 +1,774 @@
+---
+title: Investigtion of effect of sodium propionate(SP) in NSCLC at different timepoints using R
+author:
+  - name: Jeonghwa(J) Kim
+    email: jk8163@nyu.edu
+abstract: |
+  Epithelial to mesenchymal transition (EMT) is a developmental cellular program driving metastasis and chemo-resistance in cancer. The original research suggested that in vitro treatment with propionate in non-small cell lung cancer reinforces the epithelial transcriptional program promoting cell adhesion and reverting the aggressive and chemoresistant EMT phenotype. In this report, I analyze the differentially expressed genes using RNA-seq data and discuss their association with cancer metastasis focussed on EMT processes.     
+date: "`r Sys.Date()`"
+abbreviation: |
+  EMT: Epithelial to mesenchymal transition
+  NSCLC: Non-small cell lung cancer
+  SP: Sodium propionate 
+  LFC: Log fold change
+  DEG: Differentially expressed gene
+  GO: Gene Ontology
+  GSEA: Gene Set Enrichment Analysis
+output: 
+  bookdown::pdf_book:
+    base_format: rticles::wellcomeor_article
+    citation_package: natbib
+    toc: TRUE
+  rticles::wellcomeor_article:
+    citation_package: natbib
+---
+
+*Text based on Wellcome Open Research [Overleaf Latex template](https://www.overleaf.com/project/6131911644b635ad3aaa4cb2)*
+
+\bigskip
+
+```{r}
+library(pander)
+sections = c("Background", "R codes", "Discussion/Conclusion", "Limitations", "Reference")
+pander(sections, style = "rmarkdown")
+```
+
+# Background
+
+Lung cancer is the second most frequently diagnosed cancer and a leading cause of cancer deaths with non-small-cell lung cancer (NSCLC) histological subtype accounts to about 85% of lung cancer.[1,2]
+
+The Epithelial-mesenchymal transition (EMT) is a developmental phenotypic plasticity program transforming from an epithelial-like phenotype to mesenchymal-like phenotype losing cell-cell contacts, facilitating cell motility and stem-cell characteristics, and resistance to apoptosis. In cancer, these characteristics allow cancer cells to detach from the primary tumor and migrate through the extracellular matrix resulting in invasion surrounding tissues and metastasis to distant sites. They also increase a greater resistance to elimination by several therapeutic regimens.[5] It is important to understand 
+
+## Research Question
+
+Here, the analysis is to investigate the potential impact of propionate treatment on the EMT mechanism in cells and th deregulation of metabolic processes in cancer.
+
+### Hypothesis
+
+We hypothesize that sodium propionate treatment will lead to up-regulation of genes associated with epithelial gene expression and apical junction, while down-regulating genes involved in promoting EMT processes.
+
+# R codes
+
+## Importing Data
+
+The data were obtained from the NCBI Gene Expression Omnibus (GEO) website. The samples were sequenced using the Illumina NovaSeq 6000 platform. Quality control analysis, alignment, and raw read counting were performed by the original author and are described in their paper. Raw read counts were used for the subsequent analysis. Each sample included in the analysis has three replicates. Two files were provided for this analysis. \* NCBI GEO accession number: GSE224740.
+
+```{r}
+# File 1 is consist of control-3day, SP-treated-3day, SP-treated-12day samples.
+data_days = read.table('GSE224740_Raw_Count_Table_1.txt.gz',header = TRUE, sep = "\t", row.names = 1)
+
+# File 2 is consist of control-24 hour, SP-treated-3 hour, SP-treated-24 hour samples.
+data_hours= read.table('GSE224740_Raw_Count_Table_2.txt.gz',header = TRUE, sep = "\t", row.names = 1)
+
+# check if all row names(ENSEMBL ID) match between two data files. TRUE result indicates they match.
+all(rownames(data_days)==rownames(data_hours)) 
+
+# combine two files into one data file for the following analysis.
+data = cbind(data_days, data_hours)
+
+# Check if there is any NA data. None.
+sum(is.na(data))
+```
+
+## Create experiment group factors
+
+```{r}
+# factor 1: 2 levels - ctrl(without SP treatment), trt(with SP treatment)
+abs_present = c('ctrl','ctrl','ctrl','trt','trt','trt','trt','trt','trt','ctrl','ctrl','ctrl','trt','trt','trt','trt','trt','trt')
+
+# factor 2: 5 levels - ctrl(without SP treatment), 4 different timepoints of SP treatment where D is for day and H is for hour.
+# ctrl samples were measured at two different timepoints - 3 day and 24 hour. For this project, those controls were combined to be used as a reference in subsequent analysis. 
+timepoints = c('ctrl','ctrl', 'ctrl','SP_3D','SP_3D','SP_3D','SP_12D','SP_12D','SP_12D','ctrl','ctrl','ctrl','SP_3H','SP_3H','SP_3H','SP_24H','SP_24H','SP_24H')
+
+# Set a data frame that has factors above in rows of samples.
+column_names = names(data)
+coldata = data.frame(condition = abs_present, timepoints=timepoints)
+rownames(coldata)=column_names
+coldata
+```
+
+## Run DESeq
+
+```{r, echo=FALSE}
+library(DESeq2)
+```
+
+### Create DESeq Dataset
+
+```{r}
+# Create DESeq dataset that has design matrix of timepoints.
+dds = DESeqDataSetFromMatrix(countData = data, colData = coldata, design = ~ timepoints)
+dds
+```
+
+### Removing low gene counts
+
+```{r}
+# Get sum of read counts in each row which is Ensembl ID, and plot a histogram with log 2 value of sum +1. If the sum is zero, it will have 0 value(log2(1))
+genesum = rowSums(counts(dds))
+hist(log2(genesum+1))
+```
+
+```{r}
+# See how many genes have sum of zero. 
+sum(genesum == 0)
+# 19930 genes have no expression.
+```
+
+```{r}
+# Remove all the genes that have sum of read counts lower than 10. 
+keep = rowSums(counts(dds)) >= 10
+dds = dds[keep,]
+dds
+```
+
+Appx. 48%(29487 out of 61541 genes) of gene will be used.
+
+### Set the factor level
+
+```{r}
+# Set the level to have "ctrl" as reference so that other levels can be compared to control.
+dds$timepoints = relevel(dds$timepoints,ref = 'ctrl')
+```
+
+### Run DESeq
+
+```{r}
+dds = DESeq(dds)
+```
+
+```{r}
+# Plot estimated dispersions to see how dispersed the count is as the counts increase.
+plotDispEsts(dds)
+```
+
+Shown as expected. Count increases, dispersion decreases
+
+```{r}
+# See the result of DESeq run.
+res = results(dds)
+summary(res)
+```
+
+#### Plot MA
+
+Plot MA to determine an optimal log-fold change (LFC) threshold to include the majority of significantly differentially expressed genes.
+
+```{r}
+resultsNames(dds)
+```
+
+```{r}
+plotMA(dds, contrast=c("timepoints","ctrl","SP_3H"), ylim=c(-5,5),alpha=0.1)
+plotMA(dds, contrast=c("timepoints","ctrl","SP_24H"), ylim=c(-5,5),alpha=0.1)
+plotMA(dds, contrast=c("timepoints","ctrl","SP_3D"), ylim=c(-5,5),alpha=0.1)
+plotMA(dds, contrast=c("timepoints","ctrl","SP_12D"), ylim=c(-5,5),alpha=0.1)
+```
+
+This indicates that important differences can be observed in lower fold changes as counts increase. Absolute LFC of greater than one as planned would cover important differences. Interesting observation was found that as longer treated with SP, more significantly down-regulated genes were observed while up-regulated genes were observed more in short treatment(3H).
+
+#### Subsetting DEGs
+
+```{r}
+# Subsetting up-regulated and down-regulated genes separately as well as combined differential expressed genes. The criteria to define significant important differentiation is adjusted p-value of 0.01 and absolute LFC of 1.
+resSig_up = subset(res, res$padj<0.01 & res$log2FoldChange > 1)
+resSig_down = subset(res, res$padj<0.01 & res$log2FoldChange < -1)
+resSig = rbind(resSig_up, resSig_down)
+dim(resSig_up)
+dim(resSig_down)
+dim(resSig)
+```
+
+Total of 1169 genes are differentially expressed which consist of 562 of up-regulated and 607 of down-regulated ones, respectively.
+
+## Normalization
+
+```{r}
+normvalues = counts(dds, normalized = T)
+dim(normvalues)
+```
+
+```{r}
+# Get ensembl IDs of DEGs
+diffexpgenes_up = rownames(resSig_up)
+diffexpgenes_down = rownames(resSig_down)
+diffexpgenes = rownames(resSig)
+# Normalized value for diffexpgenes
+diffexpvalues_up = normvalues[diffexpgenes_up,]
+diffexpvalues_down = normvalues[diffexpgenes_down,]
+diffexpvalues = normvalues[diffexpgenes,]
+dim(diffexpvalues)
+```
+
+##### Get gene symbols.
+
+This was done to be used for the GO term enrichment analysis later in this project. Some analysis presented an error with Ensembl ID, so this was to have Gene symbols to be used for those cases.
+
+```{r}
+library(AnnotationDbi)
+library(org.Hs.eg.db)
+resSig$symbol = mapIds(org.Hs.eg.db,
+                   keys = rownames(resSig),
+                   keytype="ENSEMBL",
+                   column="SYMBOL")
+names(resSig)
+
+```
+
+## Clustering
+
+Group genes that show similar pattern across the experiment.
+
+```{r}
+# calculating dist of 1-cor to see dissimilarity and cluster.
+sig_dist = dist(1-cor(t(diffexpvalues)), method = 'euclidean') 
+sig_hclust = hclust(sig_dist)
+plot(sig_hclust)
+```
+
+```{r}
+# To determine how many clusters to be made to have maximum fits within their assigned cluster compared to other clusters. 
+library(cluster)
+cal_avg_sil_widths = function(hclust_data, dist_data) {
+  avg_sil_widths = numeric()
+  for (i in 2:20) {
+    tempclust=cutree(hclust_data, k=i)
+    temp_sil=silhouette(tempclust, dist_data)
+    avg_sil_widths[i] = mean(temp_sil[,'sil_width'])
+  }
+ plot(avg_sil_widths)
+}
+
+cal_avg_sil_widths(sig_hclust,sig_dist)
+abline(v=5, col="red")
+abline(v=11, col="purple")
+```
+
+```{r}
+sig_hclust_5=cutree(sig_hclust,k=5)
+table(sig_hclust_5)
+```
+
+```{r}
+sig_hclust_11=cutree(sig_hclust,k=11)
+table(sig_hclust_11)
+```
+
+2.  Cluster by timepoints
+
+```{r}
+sig_dist2 = dist(1-cor(diffexpvalues), method = 'euclidean') 
+sig_hclust2 = hclust(sig_dist2)
+plot(sig_hclust2)
+```
+
+The clustering analysis reveals that each sample demonstrates consistent characteristics and patterns with its corresponding condition replicates, distinct from the other samples. However, it is worth noting that one replicate of the 12-day sample exhibits higher similarity to the 3-day samples than the other two replicates of the 12-day samples. Nonetheless, this particular replicate still exhibits closer similarity to its own replicates and the 3-day treatment samples compared to the control samples or other samples with shorter treatment durations.
+
+Additionally, an interesting observation is that the samples taken after the 3-hour sodium propionate (SP) treatment exhibit distinct patterns and characteristics in comparison to all other groups, including the control samples.
+
+## Heatmap
+
+```{r, echo=FALSE}
+library(pheatmap)
+```
+
+```{r}
+pheatmap(diffexpvalues,
+         scale = 'row',
+         cluster_rows=sig_hclust,
+         cluster_cols = T,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+It is noticed that there are observable differences between controls. Thus, the same analysis only between controls were performed later. It may explain that the original author analyze only 3-day and 12-day samples for the same purpose.
+
+#### Get gene names in each group.
+
+```{r}
+sig_hclust_g1 = normvalues[names(which(sig_hclust_5==1)),]
+sig_hclust_g2 = normvalues[names(which(sig_hclust_5==2)),]
+sig_hclust_g3 = normvalues[names(which(sig_hclust_5==3)),]
+sig_hclust_g4 = normvalues[names(which(sig_hclust_5==5)),]
+sig_hclust_g5 = normvalues[names(which(sig_hclust_5==5)),]
+```
+
+#### Group 1
+
+```{r}
+pheatmap(sig_hclust_g1,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Up-regulated. More significant in early stage of treatment.
+
+GO term analysis is conducted for each cluster.
+
+##### Gene Ontology enrichment analysis
+
+```{r, echo=FALSE}
+library(clusterProfiler)
+library(ggplot2)
+```
+
+```{r}
+g1_genelist = rownames(sig_hclust_g1)
+GOterm_g1=enrichGO(gene = g1_genelist,
+                   universe = rownames(data),
+                   OrgDb = org.Hs.eg.db,
+                   keyType = "ENSEMBL",
+                   ont = "ALL",
+                   pvalueCutoff = 0.1,
+                   pAdjustMethod = "fdr"
+                   )
+as.data.frame(GOterm_g1)
+fit_g1 = plot(barplot(GOterm_g1))
+```
+
+##### Molecular Signature database
+
+MSigDB is database of molecular signatures or gene expression signatures.The original study used this package to observe functions of significantly differentially expressed genes for each cluster, so I performed for a comparison purpose.
+
+```{r}
+library(msigdbr)
+# Get hallmark genesets
+
+Hallmark_genesets = msigdbr(species = "Homo sapiens", category = "H")
+head(Hallmark_genesets)
+```
+
+```{r}
+# get Ensembl ID in the hallmark genesets to be used for analysis with ensembl IDs in data
+H.ensembl = select(Hallmark_genesets, gs_name,  ensembl_gene, gene_symbol)
+```
+
+```{r}
+enrich.H_g1=enricher(gene = rownames(sig_hclust_g1),
+                     universe = rownames(data),
+                  TERM2GENE = H.ensembl,
+                  pvalueCutoff = 0.1,
+                  pAdjustMethod = "fdr"
+                  )
+as.data.frame(enrich.H_g1)
+fit2_g1=plot(barplot(enrich.H_g1))
+```
+
+Not close EMT related terms were found. The role of top term - TNF-a signaling via NFK-b in NSCLC is not well understood yet. As hypoxia and TNF-a signaling via NF-kB pathway are known to be inducing EMT, it supports the opposite way of what we expected. Although, such behaviors started being down-regulated as the treatment stays longer in the cells.
+
+#### Group 2
+
+```{r}
+pheatmap(sig_hclust_g2,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Up-regulated. The longer with treatment, the more significant.
+
+```{r, error = TRUE}
+# GOterm analysis
+GOterm_g2=enrichGO(gene = rownames(sig_hclust_g2),
+                   universe = rownames(data),
+                   OrgDb = org.Hs.eg.db,
+                   keyType = "ENSEMBL",
+                   ont = "ALL",
+                   pAdjustMethod = "fdr",
+                   pvalueCutoff = 0.05
+                   )
+
+as.data.frame(GOterm_g2)
+fit_g2 = plot(barplot(GOterm_g2))
+#MSigDb
+enrich.H_g2=enricher(gene = rownames(sig_hclust_g2), 
+                     universe = rownames(data),
+                  TERM2GENE = H.ensembl,
+                  pvalueCutoff = 0.1,
+                  pAdjustMethod = "fdr")
+as.data.frame(enrich.H_g2)
+fit2_g2=plot(barplot(enrich.H_g2))
+```
+
+Neuronal-related terms were observed in cluster 1 and 2. In MSigDb analysis, no significant data was found at an adjusted p-value threshold of 0.05. After increasing the argument to 0.1, One term, "apical surface", did show a significance with an adjusted pvalue of 0.0511. This supports the hypothesis that SP treatment up-regulates genes that potentially hinder the transportation of molecules and ions across the epithelium, potentially contributing to the prevention of metastasis in cancer.
+
+#### Group 3
+
+```{r}
+pheatmap(sig_hclust_g3,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Up-regulated. Visually, immense differences were not readily apparent compared to other clusters, and there are noticeable differences between two controls sampled at different time points. The longer treated, the more significant.
+
+```{r, error=TRUE}
+GOterm_g3=enrichGO(gene = rownames(sig_hclust_g3),
+                   universe = rownames(data),
+                   OrgDb = org.Hs.eg.db,
+                   keyType = "ENSEMBL",
+                   pvalueCutoff = 0.1,
+                  pAdjustMethod = "fdr",
+                   ont = "ALL"
+                   )
+
+as.data.frame(GOterm_g3)
+fit_g3 = plot(barplot(GOterm_g3))
+#MSigDb
+enrich.H_g3=enricher(gene = rownames(sig_hclust_g3), 
+                     universe = rownames(data),
+                     pvalueCutoff = 0.2,
+                  pAdjustMethod = "fdr",
+                  TERM2GENE = H.ensembl)
+as.data.frame(enrich.H_g3)
+fit2_g3=plot(barplot(enrich.H_g3))
+```
+
+As expected from the heatmap above, no significant data was found at an adjusted p-value threshold of 0.05. After increasing it to 0.1, some terms were presented, however, they were not related to epithelial cell features. MSigDb analysis does not find any significant data at an adjusted p-value threshold of 0.2.
+
+#### Group 4
+
+```{r}
+pheatmap(sig_hclust_g4,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Down-regulated.
+
+```{r, error=TRUE}
+GOterm_g4=enrichGO(gene = rownames(sig_hclust_g4),
+                   universe = rownames(data),
+                   OrgDb = org.Hs.eg.db,
+                   keyType = "ENSEMBL",
+                   pvalueCutoff = 0.1,
+                  pAdjustMethod = "fdr",
+                   ont = "ALL"
+                   )
+
+as.data.frame(GOterm_g4)
+fit2g4=plot(barplot(GOterm_g4))
+#MSigDb
+enrich.H_g4=enricher(gene = rownames(sig_hclust_g4),
+                     universe = rownames(data),
+                  TERM2GENE = H.ensembl,
+                  pvalueCutoff = 0.2,
+                  pAdjustMethod = "fdr")
+as.data.frame(enrich.H_g4)
+fit2_g4=plot(barplot(enrich.H_g4))
+```
+
+#### Group 5
+
+```{r}
+pheatmap(sig_hclust_g5,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Down-regulated.
+
+```{r, error=TRUE}
+GOterm_g5=enrichGO(gene = rownames(sig_hclust_g5),
+                   universe = rownames(data),
+                   OrgDb = org.Hs.eg.db,
+                   keyType = "ENSEMBL",
+                   pvalueCutoff = 0.1,
+                   pAdjustMethod = "fdr",
+                   ont = "ALL"
+                   )
+as.data.frame(GOterm_g5)
+fit_g5=plot(barplot(GOterm_g5))
+#MSigDb
+enrich.H_g5=enricher(gene = rownames(sig_hclust_g5),
+                     universe = rownames(data),
+                  TERM2GENE = H.ensembl,
+                  pvalueCutoff = 0.2,
+                  pAdjustMethod = "fdr")
+as.data.frame(enrich.H_g5)
+fit2_g5=plot(barplot(enrich.H_g5))
+```
+
+Both Cluster 4 and 5 consist of a collection of down-regulated genes that appear to exhibit similar functions, as revealed by significant GO term analysis at remarkably low adjusted p-values below 0.0002. Notably, the original study highlighted that propionate-induced chromatin remodeling, facilitated by p300-mediated H3K27 acetylation, can shift the balance of EMT towards an epithelial state(EMT suppression). However, the findings above do not align with this proposition, as the prodominant result supports the down-regulation of histone acetylation.
+
+Conversely, several studies have shown that histone acetylation promotes EMT by down-regulating EMT-related epithelial markers and up-regulating EMT-related mesenchymal markers in some cancers, including lung cancer.[3] Hence, the observed down-regulation of histone/protein acetylation may indeed contribute to the repression of EMT.
+
+## Principle Component Analysis
+
+```{r}
+# Scale and center the data points and do analysis. 
+data.prcomp=prcomp(t(diffexpvalues),scale=T,center=T)
+head(data.prcomp$sdev)
+```
+
+```{r}
+summary(data.prcomp)
+```
+
+```{r}
+# calculating the variance for each component and make it as percentile values.
+pca.var = data.prcomp$sdev^2
+pca.var.per = round(pca.var/sum(pca.var)*100,1)
+```
+
+First 5 Principal components account for 90% of the data.
+
+```{r, echo=FALSE}
+library(clusterProfiler)
+library(ggplotify)
+library(ggfortify)
+library(AnnotationDbi)
+```
+
+```{r}
+coords2draw = as.data.frame(data.prcomp$x)
+coords2draw = cbind(coords2draw,coldata)
+
+ggplot(coords2draw) +
+  geom_point(mapping=aes(x=PC1, y=PC2, col = timepoints, shape = condition, frame = T)) +
+  xlab(paste('PC1 - ', pca.var.per[1], '%', sep="")) +
+  ylab(paste('PC2 - ',pca.var.per[2], '%', sep = "")) +
+  ggtitle('PCA Graph') +
+  theme(plot.title = element_text(hjust = 0.5))
+
+```
+
+## umap
+
+```{r, echo=FALSE}
+library("M3C")
+```
+
+```{r}
+umap(diffexpvalues, labels = coldata$timepoints)
+```
+
+```{r}
+# Do the same thing with all normalized values, not just significant values.
+umap(normvalues, labels = coldata$timepoints)
+umap(normvalues, labels = coldata$condition)
+```
+
+These plots illustrate that the data points belonging to the similar time points are closely grouped together.
+
+## GSEA
+
+Gene Set enrichment Analysis was performed to compare to the original study. Gene-set analysis provides a broader view on enrichment of predefined gene sets or gene signatures within dataset rather than focusing on individual gene-level changes. It ranks genes based on their differential expression between two or more phenotypes and tests if the genes in a gene set are disproportionately represented at the top or bottom of the ranked list. It helps to identify biological pathways that are consistently upregulated or downregulated, even if the individual genes may not reach statistical significance. GO term analysis offers more detailed functional annotations at the gene level. Using both approaches can help to gain comprehensive insights in biological processes.
+
+```{r}
+# run for all significantly differentially expressed genes
+org_gene_list = resSig$log2FoldChange
+names(org_gene_list) = rownames(resSig)
+gene_list = na.omit(org_gene_list)
+gene_list = sort(gene_list, decreasing = T)
+
+gse = gseGO(geneList = gene_list,
+            ont = 'ALL',
+            keyType = 'ENSEMBL',
+            nPerm = 10000, # Permutation number. The higher, the more accurate, the longer it takes.
+            pvalueCutoff = 0.1,
+            verbose = T,
+            OrgDb = org.Hs.eg.db,
+            pAdjustMethod = 'fdr')
+class(gse)
+```
+
+```{r}
+require(DOSE)
+dotplot(gse, showCategory = 10, split=".sign", font.size = 8.5) + facet_grid(.~.sign)
+```
+
+## Decided to analyze \>=3Day data only as matched paper.
+
+```{r}
+days_coldata = coldata[1:9,]
+days_dds = DESeqDataSetFromMatrix(countData = data_days, colData = days_coldata, design = ~ timepoints)
+days_keep = rowSums(counts(days_dds)) >=10
+days_dds=days_dds[days_keep,]
+days_dds
+```
+
+```{r}
+days_dds$timepoints = relevel(days_dds$timepoints,ref = 'ctrl')
+```
+
+```{r}
+days_dds = DESeq(days_dds)
+days_res = results(days_dds)
+summary(days_res)
+```
+
+```{r}
+days_resSig_up=subset(days_res, 
+                      days_res$padj<0.01 & days_res$log2FoldChange >1)
+days_resSig_down=subset(days_res, 
+                        days_res$padj<0.01 & days_res$log2FoldChange < -1)
+days_resSig=rbind(days_resSig_up,days_resSig_down)
+days_diffexpgenes = rownames(days_resSig)
+days_normvalues=counts(days_dds,normalized=T)
+days_diffexpvalues=days_normvalues[days_diffexpgenes,]
+dim(days_diffexpvalues)
+```
+
+```{r}
+#Clustering
+days_sig_dist = dist(1-cor(t(days_diffexpvalues)), method = 'euclidean') 
+days_sig_hclust = hclust(days_sig_dist)
+cal_avg_sil_widths(days_sig_hclust,days_sig_dist)
+```
+
+```{r}
+days_sig_hclust_6=cutree(days_sig_hclust,k=6)
+table(days_sig_hclust_6)
+```
+
+```{r}
+# heatmap
+pheatmap(days_diffexpvalues,
+         scale = 'row',
+         cluster_rows=days_sig_hclust,
+         cluster_cols = F,
+         annotation_col = days_coldata,
+         annotation_row=as.data.frame(days_sig_hclust_6),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Cluster 1,2,3 were up-regulated.
+
+### PCA
+
+```{r}
+days_data.prcomp=prcomp(t(days_diffexpvalues),scale=T,center=T)
+summary(days_data.prcomp)
+```
+
+First 2 PC have over 90% of explanation
+
+```{r}
+days_pca.var = days_data.prcomp$sdev^2
+days_pca.var.per = round(days_pca.var/sum(days_pca.var)*100,1)
+```
+
+```{r}
+coords2draw3 = as.data.frame(days_data.prcomp$x)
+coords2draw3 = cbind(coords2draw3,days_coldata)
+
+ggplot(coords2draw3) +
+  geom_point(mapping=aes(x=PC1, y=PC2, col = timepoints, shape = condition, frame = T)) +
+  xlab(paste('PC1 - ', days_pca.var.per[1], '%', sep="")) +
+  ylab(paste('PC2 - ', days_pca.var.per[2], '%', sep = "")) +
+  ggtitle('PCA Graph - 3Days,12Days')
+```
+
+### GSEA
+
+```{r}
+org_gene_list2 = days_res$log2FoldChange
+names(org_gene_list2) = rownames(days_res)
+gene_list2 = na.omit(org_gene_list2)
+gene_list2 = sort(gene_list2, decreasing = T)
+
+gse2 = gseGO(geneList = gene_list2,
+            ont = 'ALL',
+            keyType = 'ENSEMBL',
+            nPerm = 10000,
+            pvalueCutoff = 0.1,
+            verbose = T,
+            OrgDb = org.Hs.eg.db,
+            pAdjustMethod = 'fdr')
+```
+
+```{r}
+require(DOSE)
+dotplot(gse2, showCategory = 10, split=".sign", font.size = 8) + facet_grid(.~.sign)
+```
+
+This result aligns with what was expected and analysis above with all time points data set. The interested characteristics in up-regulated gene sets, such as cell-cell adhesion and anchored component of membrane, as well as in down-regulated gene sets, such as SAGA-type complex and histone/protein acetyltransferase activity were more clearly observed with this 'Day sample' data set.
+
+Some interested terms were plotted in GSEA software format.
+
+```{r}
+gseaplot(gse2, by = "all", title = gse2$Description[1], geneSetID = 1)
+gseaplot(gse2, by = "all", title = gse2$Description[3], geneSetID = 3)
+gseaplot(gse2, by = "all", title = gse2$Description[4], geneSetID = 4)
+gseaplot(gse2, by = "all", title = gse2$Description[888], geneSetID = 888)
+
+```
+
+### Molecular Signature database
+
+```{r}
+days_enrich.H_up=enricher(gene = rownames(days_resSig_up),
+                     universe = rownames(data),
+                     TERM2GENE = H.ensembl,
+                     pAdjustMethod = "fdr",
+                     pvalueCutoff = 0.1)
+as.data.frame(days_enrich.H_up)
+fit3=plot(barplot(days_enrich.H_up))
+```
+
+This analysis reveals EMT associated genes(even though not certain if they are inducers or repressors) and apical junction associated genes are significantly up-regulated with SP treatment. These findings suggest potential modulation of EMT-related processes and highlight the impact of SP on the expression of genes involved in maintaining cell-cell adhesion and epithelial characteristics.
+
+```{r}
+days_enrich.H_down=enricher(gene = rownames(days_resSig_down),
+                     universe = rownames(data),
+                     TERM2GENE = H.ensembl,
+                     pAdjustMethod = "fdr",
+                     pvalueCutoff = 0.1)
+as.data.frame(days_enrich.H_down)
+fit4=plot(barplot(days_enrich.H_down))
+```
+
+This analysis presents that down-regulated genes are involved in cell proliferation or metabolism.
+
+# Discussion/Conclusions
+
+The discussion should include the implications of the article results in view of prior work in this field.
+
+# Limitations
+
+Please state what you think are the main conclusions that can be realistically drawn from the findings in the paper, taking care not to make claims that cannot be supported.
+
+# References
+
+1.  Sung, H. et al. (2021) Global Cancer Statistics 2020: GLOBOCAN Estimates of Incidence and Mortality Worldwide for 36 Cancers in 185 Countries. CA: a cancer journal for clinicians 71, 209-249. 10.3322/caac.21660 References can be listed in any standard referencing style that uses a numbering system(i.e. not Harvard referencing style), and should be consistent between references within a given article.
+2.  Herbst, R.S. et al. (2018) The biology and management of non-small cell lung cancer. Nature 553, 446-454. 10.1038/nature25183
+3.  Kong, F., Ma, L., Wang, X. *et al.* Regulation of epithelial-mesenchymal transition by protein lysine acetylation. *Cell Commun Signal* **20**, 57 (2022). <https://doi.org/10.1186/s12964-022-00870-y>
+4. Ramesh, Paradesi Naidu Gollavilli, Luisa Pinna, Mohammad Aarif Siddiqui, Simon Toftholm Jakobsen, Elisa Le Boiteux, Karen Ege Olsen, Ole Nørregaard Jensen, Rasmus Siersbæk, Kumar Somyajit, Paolo Ceppittt (2023) Propionate reinforces epithelial identity and reduces aggressiveness of non-small cell lung carcinoma via chromatin remodelling. bioRxiv 2023.01.19.524677; doi: https://doi.org/10.1101/2023.01.19.524677
+5. Dongre, A., Weinberg, R.A. New insights into the mechanisms of epithelial–mesenchymal transition and implications for cancer. Nat Rev Mol Cell Biol 20, 69–84 (2019). https://doi.org/10.1038/s41580-018-0080-4
+
+Reference management systems such as Zotero provide options for exporting bibliographies as Bib\TeX{} files. Bib\TeX{} is a bibliographic tool that is used with \LaTeX{} to help organize the user's references and create a bibliography. This template contains an example of such a file, \texttt{sample.bib}, which can be replaced with your own. You can \LaTeX{} command \\verb\|\\cite\| to create in-text citationsor by using RMarkdown/Bookdown's citations [@Smith:2012qr], and [@Smith:2013jd]

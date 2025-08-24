@@ -1,0 +1,301 @@
+---
+title: "Final Project_JK"
+output: html_document
+date: "2023-04-27"
+---
+
+## Importing Data
+
+```{r}
+data_days = read.table('./GSE224740_Raw_Count_Table_1.txt.gz',header = TRUE, sep = "\t", row.names = 1)
+data_hours= read.table('GSE224740_Raw_Count_Table_2.txt.gz',header = TRUE, sep = "\t", row.names = 1)
+all(rownames(data_days)==rownames(data_hours)) # check if all row names(ENSEMBL ID) match 
+data = cbind(data_days, data_hours)
+
+sum(is.na(data)) # Check if there is any NA data
+```
+
+## Create experiment group factors
+
+```{r}
+abs_present = c('ctrl','ctrl','ctrl','trt','trt','trt','trt','trt','trt','ctrl','ctrl','ctrl','trt','trt','trt','trt','trt','trt')
+timepoints = c('ctrl_3D','ctrl_3D','ctrl_3D','SP_3D','SP_3D','SP_3D','SP_12D','SP_12D','SP_12D','ctrl_24H','ctrl_24H','ctrl_24H','SP_3H','SP_3H','SP_3H','SP_24H','SP_24H','SP_24H')
+column_names = names(data)
+coldata = data.frame(condition = abs_present, timepoints=timepoints)
+rownames(coldata)=column_names
+```
+
+## Run DESeq
+
+```{r}
+library(DESeq2)
+```
+
+#### Create DESeq Dataset
+
+```{r}
+dds = DESeqDataSetFromMatrix(countData = data, colData = coldata, design = ~ timepoints)
+dds
+```
+
+#### Removig low gene counts
+
+```{r}
+genesum = rowSums(counts(dds))
+hist(log2(genesum+1))
+```
+
+```{r}
+sum(genesum == 0)
+```
+
+##### There are 19930 genes not expressed at all.
+
+```{r}
+keep = rowSums(counts(dds)) >= 10
+dds = dds[keep,]
+dds
+```
+
+Appx. 48% of gene will be used.
+
+#### Set the factor level
+
+```{r}
+dds$timepoints = relevel(dds$timepoints, ref = 'ctrl_3D')
+```
+
+#### Run DESeq
+```{r}
+dds = DESeq(dds)
+```
+
+```{r}
+plotDispEsts(dds)
+```
+
+count increases, dispersion decreases
+
+```{r}
+res = results(dds)
+summary(res)
+```
+
+```{r}
+sum(is.na(res$padj))
+```
+##### ???? how to interpretate? low quality? low count?
+
+```{r}
+sum(res$padj < 0.0001, na.rm=T)
+sum(res$padj < 0.001, na.rm=T)
+```
+
+```{r}
+resSig_up = subset(res, res$padj<0.001 & res$log2FoldChange >1)
+resSig_down = subset(res, res$padj<0.001 & res$log2FoldChange < -1)
+resSig = rbind(resSig_up, resSig_down)
+dim(resSig_up)
+dim(resSig_down)
+dim(resSig)
+```
+
+##### Total of 717 genes are differentially expressed which consist of 433 of up-regulated and 282 of down-regulated ones, respectively.
+
+```{r}
+diffexpgenes = rownames(resSig)
+```
+
+## Normalization
+
+```{r}
+normvalues = counts(dds, normalized = T)
+dim(normvalues)
+```
+
+##### Normalized value for diffexpgenes
+
+```{r}
+diffexpvalues = normvalues[diffexpgenes,]
+dim(diffexpvalues)
+```
+
+## Clustering
+
+calculating dist of 1-cor to see dissimilarity
+
+```{r}
+sig_dist = dist(1-cor(t(diffexpvalues)), method = 'euclidean') 
+sig_hclust = hclust(sig_dist)
+plot(sig_hclust)
+
+```
+
+```{r}
+library(cluster)
+cal_avg_sil_widths = function(hclust_data, dist_data) {
+  avg_sil_widths = numeric()
+  for (i in 2:20) {
+    tempclust=cutree(hclust_data, k=i)
+    temp_sil=silhouette(tempclust, dist_data)
+    avg_sil_widths[i] = mean(temp_sil[,'sil_width'])
+  }
+ plot(avg_sil_widths)
+}
+
+cal_avg_sil_widths(sig_hclust,sig_dist)
+```
+
+```{r}
+sig_hclust_8=cutree(sig_hclust,k=8)
+table(sig_hclust_8)
+```
+
+2.  Cluster by timepoints
+
+```{r}
+sig_dist2 = dist(1-cor(diffexpvalues), method = 'euclidean') 
+sig_hclust2 = hclust(sig_dist2)
+plot(sig_hclust2)
+```
+
+# Heatmap
+
+```{r}
+library(pheatmap)
+```
+
+```{r}
+pheatmap(diffexpvalues,
+         scale = 'row',
+         cluster_rows=sig_hclust,
+         cluster_cols = T,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_8),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+### PCA
+
+```{r}
+data.prcomp=prcomp(t(diffexpvalues),scale=T,center=T)
+head(data.prcomp$sdev)
+```
+
+```{r}
+summary(data.prcomp)
+```
+```{r}
+pca.var = data.prcomp$sdev^2
+pca.var.per = round(pca.var/sum(pca.var)*100,1)
+```
+
+
+##### First 5 Principal components account for 90% of the data.
+
+```{r}
+plot(data.prcomp$x[,1],data.prcomp$x[,2])
+```
+
+
+```{r}
+library(clusterProfiler)
+library(ggplotify)
+library(ggplot2)
+```
+
+```{r}
+library('ggfortify')
+
+```
+
+
+```{r}
+coords2draw = as.data.frame(data.prcomp$x)
+coords2draw = cbind(coords2draw,coldata)
+
+ggplot(coords2draw) +
+  geom_point(mapping=aes(x=PC1, y=PC2, col = timepoints, shape = condition, frame = T)) +
+  xlab(paste('PC1 - ', pca.var.per[1], '%', sep="")) +
+  ylab(paste('PC2 - ',pca.var.per[2], '%', sep = "")) +
+  ggtitle('PCA Graph')
+?ggplot
+```
+
+
+### umap
+
+```{r}
+library("M3C")
+```
+
+```{r}
+umap(diffexpvalues, labels = coldata$timepoints)
+```
+
+#### All normvalues
+
+```{r}
+umap(normvalues, labels = coldata$timepoints)
+```
+
+
+### Gene Enrichment analysis
+
+```{r}
+#BiocManager::install('org.Hs.eg.db',force=T)
+library(GOstats)
+library(GO.db)
+library(Category)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(AnnotationDbi)
+```
+
+```{r}
+Goterm_up=enrichGO(gene = rownames(resSig_up),
+                  universe = rownames(data),
+                  OrgDb = org.Hs.eg.db,
+                  keyType = 'ENSEMBL',
+                  ont = 'BP'
+                 )
+as.data.frame(Goterm_up)
+```
+
+```{r}
+fit = plot(barplot(Goterm_up))
+```
+
+```{r}
+Goterm_down=enrichGO(gene = rownames(resSig_down),
+                  universe = rownames(data),
+                  OrgDb = org.Hs.eg.db,
+                  keyType = 'ENSEMBL',
+                  ont = 'BP'
+                 )
+as.data.frame(Goterm_up)
+```
+
+```{r}
+fit2 = plot(barplot(Goterm_down))
+```
+
+```{r}
+sorted_Sigdown = sort(rownames(resSig_down), decreasing = T)
+sorted_universe_genes = sort(rownames(data),decreasing = T)
+```
+
+```{r}
+?gseGO
+gse = gseGO(geneList = sorted_Sigdown,
+            ont = 'ALL',
+            keyType = 'ENSEMBL',
+            nPerm = 10000,
+            pvalueCutoff = 0.001,
+            verbose = T,
+            OrgDb = org.Hs.eg.db,
+            pAdjustMethod = 'fdr')
+```
+

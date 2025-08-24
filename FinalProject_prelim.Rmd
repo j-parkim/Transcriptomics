@@ -1,0 +1,751 @@
+---
+title: "Final Project_JK"
+output:
+  pdf_document: default
+  html_document: default
+date: "2023-04-27"
+---
+
+## Importing Data
+
+```{r}
+data_days = read.table('./GSE224740_Raw_Count_Table_1.txt.gz',header = TRUE, sep = "\t", row.names = 1)
+data_hours= read.table('GSE224740_Raw_Count_Table_2.txt.gz',header = TRUE, sep = "\t", row.names = 1)
+all(rownames(data_days)==rownames(data_hours)) # check if all row names(ENSEMBL ID) match 
+data = cbind(data_days, data_hours)
+
+# Check if there is any NA data
+sum(is.na(data))
+```
+
+## Create experiment group factors
+
+```{r}
+abs_present = c('ctrl','ctrl','ctrl','trt','trt','trt','trt','trt','trt','ctrl','ctrl','ctrl','trt','trt','trt','trt','trt','trt')
+timepoints = c('ctrl','ctrl', 'ctrl','SP_3D','SP_3D','SP_3D','SP_12D','SP_12D','SP_12D','ctrl','ctrl','ctrl','SP_3H','SP_3H','SP_3H','SP_24H','SP_24H','SP_24H')
+column_names = names(data)
+coldata = data.frame(condition = abs_present, timepoints=timepoints)
+rownames(coldata)=column_names
+```
+
+## Run DESeq
+
+```{r}
+library(DESeq2)
+```
+
+#### Create DESeq Dataset
+
+```{r}
+dds = DESeqDataSetFromMatrix(countData = data, colData = coldata, design = ~ timepoints)
+dds
+```
+
+#### Removing low gene counts
+
+```{r}
+genesum = rowSums(counts(dds))
+hist(log2(genesum+1))
+```
+
+```{r}
+sum(genesum == 0)
+
+```
+
+```{r}
+keep = rowSums(counts(dds)) >= 10
+dds = dds[keep,]
+dds
+```
+
+Appx. 48% of gene will be used.
+
+#### Set the factor level
+
+```{r}
+dds$timepoints = relevel(dds$timepoints,ref = 'ctrl')
+```
+
+#### Run DESeq
+
+```{r}
+dds = DESeq(dds)
+```
+
+```{r}
+plotDispEsts(dds)
+```
+
+count increases, dispersion decreases
+
+```{r}
+res = results(dds)
+summary(res)
+```
+
+```{r}
+# Paper used padj of 0.0001, so I will end up including appx 500 more genes for this analysis.
+sum(res$padj < 0.0001, na.rm=T)
+sum(res$padj < 0.001, na.rm=T)
+```
+
+```{r}
+# subsetting DEGs 
+resSig_up = subset(res, res$padj<0.001 & res$log2FoldChange >1)
+resSig_down = subset(res, res$padj<0.001 & res$log2FoldChange < -1)
+resSig = rbind(resSig_up, resSig_down)
+dim(resSig_up)
+dim(resSig_down)
+dim(resSig)
+```
+
+Total of 717 genes are differentially expressed which consist of 433 of up-regulated and 282 of down-regulated ones, respectively.
+
+```{r}
+# Get ensembl IDs of DEGs
+diffexpgenes = rownames(resSig)
+```
+
+## Normalization
+
+```{r}
+normvalues = counts(dds, normalized = T)
+dim(normvalues)
+```
+
+```{r}
+# Normalized value for diffexpgenes
+diffexpvalues = normvalues[diffexpgenes,]
+dim(diffexpvalues)
+```
+
+## Clustering
+
+calculating dist of 1-cor to see dissimilarity
+
+```{r}
+sig_dist = dist(1-cor(t(diffexpvalues)), method = 'euclidean') 
+sig_hclust = hclust(sig_dist)
+plot(sig_hclust)
+
+```
+
+```{r}
+library(cluster)
+cal_avg_sil_widths = function(hclust_data, dist_data) {
+  avg_sil_widths = numeric()
+  for (i in 2:20) {
+    tempclust=cutree(hclust_data, k=i)
+    temp_sil=silhouette(tempclust, dist_data)
+    avg_sil_widths[i] = mean(temp_sil[,'sil_width'])
+  }
+ plot(avg_sil_widths)
+}
+
+cal_avg_sil_widths(sig_hclust,sig_dist)
+```
+
+```{r}
+sig_hclust_5=cutree(sig_hclust,k=5)
+table(sig_hclust_5)
+```
+
+```{r}
+sig_hclust_10=cutree(sig_hclust,k=10)
+table(sig_hclust_10)
+```
+
+2.  Cluster by timepoints
+
+```{r}
+sig_dist2 = dist(1-cor(diffexpvalues), method = 'euclidean') 
+sig_hclust2 = hclust(sig_dist2)
+plot(sig_hclust2)
+```
+
+# Heatmap
+
+```{r}
+library(pheatmap)
+```
+
+```{r}
+pheatmap(diffexpvalues,
+         scale = 'row',
+         cluster_rows=sig_hclust,
+         cluster_cols = T,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+It is noticed that there are observable differences between ctrls. Thus, perform the same analysis only between controls later.
+
+##### Get gene names in each group.
+
+```{r}
+sig_hclust_g1 = normvalues[names(which(sig_hclust_5==1)),]
+sig_hclust_g2 = normvalues[names(which(sig_hclust_5==2)),]
+sig_hclust_g3 = normvalues[names(which(sig_hclust_5==3)),]
+sig_hclust_g4 = normvalues[names(which(sig_hclust_5==5)),]
+sig_hclust_g5 = normvalues[names(which(sig_hclust_5==5)),]
+```
+
+###### Group 1
+
+```{r}
+pheatmap(sig_hclust_g1,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Up-regulated. More significant in early stage of treatment.
+
+###### Group 2
+
+```{r}
+pheatmap(sig_hclust_g2,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Up-regulated. The longer with treatment, the more significant.
+
+###### Group 3
+
+```{r}
+pheatmap(sig_hclust_g3,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Up-regulated. The longer with treatment, the more significant.
+
+###### Group 4
+
+```{r}
+pheatmap(sig_hclust_g4,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Down-regulated.
+
+###### Group 5
+
+```{r}
+pheatmap(sig_hclust_g5,
+         scale = 'row',
+         cluster_rows= F ,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Down-regulated.
+
+### PCA
+
+```{r}
+data.prcomp=prcomp(t(diffexpvalues),scale=T,center=T)
+head(data.prcomp$sdev)
+```
+
+```{r}
+summary(data.prcomp)
+```
+
+```{r}
+pca.var = data.prcomp$sdev^2
+pca.var.per = round(pca.var/sum(pca.var)*100,1)
+```
+
+First 4 Principal components account for 90% of the data.
+
+```{r}
+library(clusterProfiler)
+library(ggplotify)
+library(ggplot2)
+library(ggfortify)
+library(AnnotationDbi)
+```
+
+```{r}
+coords2draw = as.data.frame(data.prcomp$x)
+coords2draw = cbind(coords2draw,coldata)
+
+ggplot(coords2draw) +
+  geom_point(mapping=aes(x=PC1, y=PC2, col = timepoints, shape = condition, frame = T)) +
+  xlab(paste('PC1 - ', pca.var.per[1], '%', sep="")) +
+  ylab(paste('PC2 - ',pca.var.per[2], '%', sep = "")) +
+  ggtitle('PCA Graph')
+
+```
+
+## umap
+
+```{r}
+library("M3C")
+```
+
+```{r}
+umap(diffexpvalues, labels = coldata$timepoints)
+```
+
+##### All normvalues
+
+```{r}
+umap(normvalues, labels = coldata$timepoints)
+```
+
+```{r}
+umap(normvalues, labels = coldata$condition)
+```
+
+All plots visualize the differences between two ctrl groups.
+
+### Extra\* Comparison of controls in different timepoints
+
+```{r}
+ctrl_data = select(data, contains("Control"))
+ctrl_coldata = data.frame(time = c('3D','3D','3D','24H','24H','24H'))
+rownames(ctrl_coldata)=names(ctrl_data)
+ctrl_dds = DESeqDataSetFromMatrix(countData = ctrl_data, colData = ctrl_coldata, design = ~ time)
+ctrl_keep = rowSums(counts(ctrl_dds)) >=10
+ctrl_dds=ctrl_dds[ctrl_keep,]
+ctrl_dds$time = relevel(ctrl_dds$time,ref = '24H')
+ctrl_dds = DESeq(ctrl_dds)
+ctrl_res = results(ctrl_dds)
+ctrl_resSig_up=subset(ctrl_res, ctrl_res$padj<0.001 & ctrl_res$log2FoldChange >1)
+ctrl_resSig_down=subset(ctrl_res, ctrl_res$padj<0.001 & ctrl_res$log2FoldChange < -1)
+ctrl_resSig=rbind(ctrl_resSig_up,ctrl_resSig_down)
+dim(ctrl_resSig)
+```
+
+```{r}
+library(GOstats)
+library(GO.db)
+library(Category)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(AnnotationDbi)
+```
+
+```{r}
+ctrl_GOterm_up=enrichGO(gene=rownames(ctrl_resSig_up),
+                        universe= rownames(ctrl_data),
+                        OrgDb = org.Hs.eg.db,
+                        keyType = 'ENSEMBL',
+                        ont = 'BP')
+as.data.frame(ctrl_GOterm_up)
+upctrl_fit=plot(barplot(ctrl_GOterm_up))
+```
+
+```{r}
+ctrl_GOterm_down=enrichGO(gene=rownames(ctrl_resSig_down),
+                        universe= rownames(ctrl_data),
+                        OrgDb = org.Hs.eg.db,
+                        keyType = 'ENSEMBL',
+                        ont = 'BP')
+as.data.frame(ctrl_GOterm_down)
+dwctrl_fit=plot(barplot(ctrl_GOterm_down))
+```
+
+### Decided to analyze after separating into \<=1Day and \>=3Day data as per paper.
+
+## \<= 24Hr data
+
+```{r}
+hours_coldata = coldata[10:18,]
+
+hours_dds = DESeqDataSetFromMatrix(countData = data_hours, colData = hours_coldata, design = ~ timepoints)
+```
+
+```{r}
+hours_keep = rowSums(counts(hours_dds)) >=10
+hours_dds=hours_dds[hours_keep,]
+hours_dds
+```
+
+```{r}
+hours_dds$timepoints = relevel(hours_dds$timepoints,ref = 'ctrl')
+```
+
+```{r}
+hours_dds = DESeq(hours_dds)
+hours_res = results(hours_dds)
+summary(hours_res)
+```
+
+```{r}
+library(apeglm)
+resultsNames(hours_dds)
+```
+
+```{r}
+plotMA(lfcShrink(hours_dds, coef = "timepoints_SP_3H_vs_ctrl"),ylim=c(-5,5))
+```
+
+```{r}
+plotMA(lfcShrink(hours_dds, coef = "timepoints_SP_24H_vs_ctrl"),ylim=c(-5,5))
+```
+
+This explains better that important differences can be observed in lower fold changes as counts increase. Like I planned, I will use log2FoldChange criteria as 1.
+
+```{r}
+hours_resSig_up=subset(hours_res, 
+                       hours_res$padj<0.001 & hours_res$log2FoldChange >1)
+hours_resSig_down=subset(hours_res, 
+                         hours_res$padj<0.001 & hours_res$log2FoldChange < -1)
+hours_resSig=rbind(hours_resSig_up,hours_resSig_down)
+hours_diffexpgenes = rownames(hours_resSig)
+hours_normvalues=counts(hours_dds,normalized=T)
+hours_diffexpvalues=hours_normvalues[hours_diffexpgenes,]
+dim(hours_diffexpvalues)
+```
+
+```{r}
+#Clustering
+hrs_sig_dist = dist(1-cor(t(hours_diffexpvalues)), method = 'euclidean') 
+hrs_sig_hclust = hclust(hrs_sig_dist)
+cal_avg_sil_widths(hrs_sig_hclust,hrs_sig_dist)
+```
+
+```{r}
+hrs_sig_hclust_5=cutree(hrs_sig_hclust,k=5)
+table(hrs_sig_hclust_5)
+```
+
+```{r}
+# heatmap
+pheatmap(hours_diffexpvalues,
+         scale = 'row',
+         cluster_rows=hrs_sig_hclust,
+         cluster_cols = F,
+         annotation_col = hours_coldata,
+         annotation_row=as.data.frame(hrs_sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Similarly, Cluster 1,2,3 were upregulated. Cluster 2 genes were induced in the short period of time of treatment - showed immediate reaction and started decreasing.
+
+```{r}
+hrs_sig_hclust_g2 = hours_normvalues[names(which(hrs_sig_hclust_5==2)),]
+pheatmap(hrs_sig_hclust_g2,
+         scale = 'row',
+         cluster_rows=hrs_sig_hclust_5,
+         cluster_cols = F,
+         annotation_col = hours_coldata,
+         annotation_row=as.data.frame(hrs_sig_hclust_5),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+### PCA
+
+```{r}
+hrs_data.prcomp=prcomp(t(hours_diffexpvalues),scale=T,center=T)
+summary(hrs_data.prcomp)
+```
+
+First 2 have over 90% of explanation
+
+```{r}
+hrs_pca.var = hrs_data.prcomp$sdev^2
+hrs_pca.var.per = round(hrs_pca.var/sum(hrs_pca.var)*100,1)
+```
+
+```{r}
+coords2draw2 = as.data.frame(hrs_data.prcomp$x)
+coords2draw2 = cbind(coords2draw2,hours_coldata)
+
+ggplot(coords2draw2) +
+  geom_point(mapping=aes(x=PC1, y=PC2, col = timepoints, shape = condition, frame = T)) +
+  xlab(paste('PC1 - ', hrs_pca.var.per[1], '%', sep="")) +
+  ylab(paste('PC2 - ',hrs_pca.var.per[2], '%', sep = "")) +
+  ggtitle('PCA Graph - 3Hrs,24Hrs')
+```
+
+## \>= 3D data
+
+```{r}
+days_coldata = coldata[1:9,]
+days_dds = DESeqDataSetFromMatrix(countData = data_days, colData = days_coldata, design = ~ timepoints)
+
+days_keep = rowSums(counts(days_dds)) >=10
+days_dds=days_dds[days_keep,]
+days_dds
+```
+
+```{r}
+days_dds$timepoints = relevel(days_dds$timepoints,ref = 'ctrl')
+```
+
+```{r}
+days_dds = DESeq(days_dds)
+days_res = results(days_dds)
+summary(days_res)
+```
+
+```{r}
+plotMA(lfcShrink(days_dds, coef = "timepoints_SP_3D_vs_ctrl"),ylim=c(-5,5))
+plotMA(lfcShrink(days_dds, coef = "timepoints_SP_12D_vs_ctrl"),ylim=c(-5,5))
+```
+
+These are clearer than short-experiment data.
+
+```{r}
+days_resSig_up=subset(days_res, 
+                      days_res$padj<0.001 & days_res$log2FoldChange >1)
+days_resSig_down=subset(days_res, 
+                        days_res$padj<0.001 & days_res$log2FoldChange < -1)
+days_resSig=rbind(days_resSig_up,days_resSig_down)
+days_diffexpgenes = rownames(days_resSig)
+days_normvalues=counts(days_dds,normalized=T)
+days_diffexpvalues=days_normvalues[days_diffexpgenes,]
+dim(days_diffexpvalues)
+```
+
+```{r}
+#Clustering
+days_sig_dist = dist(1-cor(t(days_diffexpvalues)), method = 'euclidean') 
+days_sig_hclust = hclust(days_sig_dist)
+cal_avg_sil_widths(days_sig_hclust,days_sig_dist)
+```
+
+```{r}
+days_sig_hclust_6=cutree(days_sig_hclust,k=6)
+table(days_sig_hclust_6)
+```
+
+```{r}
+# heatmap
+pheatmap(days_diffexpvalues,
+         scale = 'row',
+         cluster_rows=days_sig_hclust,
+         cluster_cols = F,
+         annotation_col = days_coldata,
+         annotation_row=as.data.frame(days_sig_hclust_6),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+Similarly, Cluster 1,2,3 were upregulated. Cluster 1 genes were induced in the short period of time of treatment - showed immediate reaction and started decreasing.
+
+```{r}
+days_sig_hclust_g1 = days_normvalues[names(which(days_sig_hclust_6==1)),]
+pheatmap(days_sig_hclust_g1,
+         scale = 'row',
+         cluster_rows=F,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(days_sig_hclust_6),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+```{r}
+days_sig_hclust_g3 = days_normvalues[names(which(days_sig_hclust_6==3)),]
+pheatmap(days_sig_hclust_g3,
+         scale = 'row',
+         cluster_rows=F,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(days_sig_hclust_6),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+```{r}
+days_sig_hclust_g4 = days_normvalues[names(which(days_sig_hclust_6==4)),]
+pheatmap(days_sig_hclust_g4,
+         scale = 'row',
+         cluster_rows=F,
+         cluster_cols = F,
+         annotation_col = coldata,
+         annotation_row=as.data.frame(days_sig_hclust_6),
+         show_colnames = T,
+         show_rownames = F,
+         fontsize = 8)
+```
+
+###### PCA
+
+```{r}
+days_data.prcomp=prcomp(t(days_diffexpvalues),scale=T,center=T)
+summary(days_data.prcomp)
+```
+
+First 2 PC have over 90% of explanation
+
+```{r}
+days_pca.var = days_data.prcomp$sdev^2
+days_pca.var.per = round(days_pca.var/sum(days_pca.var)*100,1)
+```
+
+```{r}
+coords2draw3 = as.data.frame(days_data.prcomp$x)
+coords2draw3 = cbind(coords2draw3,days_coldata)
+
+ggplot(coords2draw3) +
+  geom_point(mapping=aes(x=PC1, y=PC2, col = timepoints, shape = condition, frame = T)) +
+  xlab(paste('PC1 - ', days_pca.var.per[1], '%', sep="")) +
+  ylab(paste('PC2 - ', days_pca.var.per[2], '%', sep = "")) +
+  ggtitle('PCA Graph - 3Days,12Days')
+```
+
+### Get genenames of diffexpgenes.
+
+```{r}
+diffexpgenes2 = c(rownames(hours_resSig), rownames(days_resSig))
+diffexpgenes_up = c(rownames(hours_resSig_up),rownames(days_resSig_up))
+diffexpgenes_down = c(rownames(hours_resSig_down),rownames(days_resSig_down))
+```
+
+## Gene Enrichment analysis
+
+```{r}
+Goterm_up=enrichGO(gene = diffexpgenes_up,
+                  universe = rownames(data),
+                  OrgDb = org.Hs.eg.db,
+                  keyType = 'ENSEMBL',
+                  ont = 'ALL'
+                 )
+fit = plot(barplot(Goterm_up))
+```
+
+```{r}
+Goterm_down=enrichGO(gene = diffexpgenes_down,
+                  universe = rownames(data),
+                  OrgDb = org.Hs.eg.db,
+                  keyType = 'ENSEMBL',
+                  ont = 'ALL'
+                 )
+fit2 = plot(barplot(Goterm_down))
+```
+
+```{r}
+hrs_clust2_GO=enrichGO(gene = rownames(hrs_sig_hclust_g2),
+                  universe = rownames(data),
+                  OrgDb = org.Hs.eg.db,
+                  keyType = 'ENSEMBL',
+                  ont = 'ALL'
+                 )
+fit5 = plot(barplot(hrs_clust2_GO))
+```
+
+##### Get GeneNames to compare to paper
+
+```{r}
+days_resSig$symbol = mapIds(org.Hs.eg.db,
+                   keys = rownames(days_resSig),
+                   keytype="ENSEMBL",
+                   column="SYMBOL")
+days_resSig$path = mapIds(org.Hs.eg.db,
+                   keys = rownames(days_resSig),
+                   keytype="ENSEMBL",
+                   column="PATH")
+
+```
+
+## GSEA
+
+#### Used \>=3Day data as same as paper
+
+```{r}
+org_gene_list = days_res$log2FoldChange
+names(org_gene_list) = rownames(days_res)
+gene_list = na.omit(org_gene_list)
+gene_list = sort(gene_list, decreasing = T)
+
+gse = gseGO(geneList = gene_list,
+            ont = 'ALL',
+            keyType = 'ENSEMBL',
+            nPerm = 10000,
+            pvalueCutoff = 0.1,
+            verbose = T,
+            OrgDb = org.Hs.eg.db,
+            pAdjustMethod = 'fdr')
+```
+
+```{r}
+require(DOSE)
+dotplot(gse, showCategory = 10, split=".sign") + facet_grid(.~.sign)
+```
+
+```{r}
+gseaplot(gse, by = "all", title = gse$Description[2], geneSetID = 2)
+```
+
+#### Molecular Signature database
+
+MSigDB is database of molecular signatures or gene expression signatures.The paper used this package to observe sig genes functionality by clusters, so for a comparison purpose, I performed.
+
+```{r}
+BiocManager::install("msigdbr")
+library(msigdbr)
+Hallmark_genesets = msigdbr(species = "Homo sapiens", category = "H")
+head(Hallmark_genesets)
+```
+
+```{r}
+# get Ensembl ID
+H.ensembl = select(Hallmark_genesets, gs_name,  ensembl_gene, gene_symbol)
+```
+
+```{r}
+enrich.H_up=enricher(gene = diffexpgenes_up, 
+                  TERM2GENE = H.ensembl)
+as.data.frame(enrich.H_up)
+fit3=plot(barplot(enrich.H_up))
+```
+
+```{r}
+enrich.H_down=enricher(gene = diffexpgenes_down, 
+                  TERM2GENE = H.ensembl)
+as.data.frame(enrich.H_down)
+fit3=plot(barplot(enrich.H_down))
+```
+
+```{r}
+enrich.H_cluster2=enricher(gene = rownames(hrs_sig_hclust_g2), 
+                  TERM2GENE = H.ensembl)
+as.data.frame(enrich.H_cluster2)
+fit3=plot(barplot(enrich.H_cluster2))
+```
